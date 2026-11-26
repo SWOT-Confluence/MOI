@@ -113,7 +113,8 @@ FILL_VALUE = -9999
 # Field measurements carry a calendar date only, so a match is allowed at most
 # one day either side of the overpass.  Without a limit merge_asof happily
 # pairs a measurement with an overpass months away.
-MATCH_TOLERANCE = pd.Timedelta(days=1)
+#MATCH_TOLERANCE = pd.Timedelta(days=1)
+MATCH_TOLERANCE = pd.Timedelta(days=2)
 
 # Matched field measurements below this leave the reach without a pseudo-gage.
 # One, by decision: a single measurement scales the flow law to an observed
