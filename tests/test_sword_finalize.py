@@ -224,3 +224,58 @@ def test_per_basin_sword_write_records_the_preprocessing_config(tmp_path):
         assert flowlaw_preprocess.read_config(branch) == {
             'observation_filter': flowlaw_preprocess.DEFAULT_OBSERVATION_FILTER,
             'slope_policy': flowlaw_preprocess.SLOPE_L2_3P4}
+
+
+def test_runoff_solver_mapping_and_failed_solve():
+    from moi.Integrate import Integrate
+    obj = Integrate.__new__(Integrate)
+    obj.params_dict = {}
+    obj.basin_dict = {'reach_ids_all': ['74290100001', '74290100002', '74290200001']}
+    obj.alg_dict = {'busboi': {r: {} for r in obj.basin_dict['reach_ids_all']}}
+    problem = {'n_reaches': 3, 'K_regions': 2,
+               'reach_regions': [0, 0, 1], 'region_labels': ['742901', '742902'],
+               'R_prior': [200., 300.]}
+    obj._store_runoff_estimates('busboi', 'Mean', problem,
+                                [1., 2., 3., 250., 350.], True)
+    obj._store_runoff_estimates('busboi', 'q33', problem, None, False)
+    for reach, expected in zip(obj.basin_dict['reach_ids_all'], [250., 250., 350.]):
+        data = obj.alg_dict['busboi'][reach]['integrator']
+        assert data['runoff_mean'] == expected
+        assert data['runoff_region_id'] == int(reach[:6])
+        assert np.isnan(data['runoff_q33'])
+    obj._store_runoff_estimates('busboi', 'Mean', problem, None, False)
+    assert np.isnan(obj.alg_dict['busboi']['74290100001']['integrator']['runoff_mean'])
+
+
+def test_runoff_reach_to_finalized_and_direct_sword(layout):
+    from moi.Output import Output
+    source, output, basin_json, dirs = layout
+    _fill(dirs)
+    values = {'runoff_region_id': 742901, 'runoff_region_prefix_length': 6,
+              'runoff_mean': 250., 'runoff_q33': np.nan,
+              'runoff_prior_mean': 200., 'runoff_prior_q33': 100.}
+    alg_dict = {alg: {'1001': {'integrator': dict(values)}}
+                for alg in sword_finalize.PARAMETERS}
+    writer = Output(basin_dict={'sword': source.name, 'reach_ids': [],
+                                'reach_ids_all': ['1001']},
+                    out_dir=output.parent, integ_dict={}, alg_dict=alg_dict,
+                    obs_dict={}, sword_dir=source.parent, params_dict={})
+    for directory in dirs.values():
+        with Dataset(directory / '1001_integrator.nc', 'a') as ds:
+            writer._write_runoff(ds, '1001')
+    report = sword_finalize.finalize(source, output, basin_json, dirs)
+    assert report['published'], report
+    with Dataset(output) as ds:
+        for branch in BRANCHES:
+            for model, _ in sword_finalize.PARAMETERS.values():
+                g = ds['reaches']['discharge_models'][branch][model]
+                assert g['runoff_mean'][0] == 250.
+                assert g['runoff_region_id'][0] == 742901
+                assert g['runoff_mean'].units == 'mm yr-1'
+                assert np.ma.is_masked(g['runoff_q33'][0])
+                assert np.ma.is_masked(g['runoff_mean'][1])  # legacy reach
+    writer.write_sword_output('constrained')
+    with Dataset(output) as ds:
+        g = ds['reaches']['discharge_models']['constrained']['BAM']
+        assert g['runoff_mean'][0] == 250.
+        assert np.ma.is_masked(g['runoff_q33'][0])

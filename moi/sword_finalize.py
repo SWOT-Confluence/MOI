@@ -49,6 +49,30 @@ PARAMETERS = {
     'sad': ('SADS', {'a0': 'Abar', 'n': 'n', 'sbQ_rel': 'sbQ_rel'}),
     'sic4dvar': ('SIC4DVar', {'a0': 'Abar', 'n': 'n', 'sbQ_rel': 'sbQ_rel'}),
 }
+# Regional values repeated on the SWORD reach axis. Optional for legacy files.
+RUNOFF_FIELDS = {
+    'runoff_region_id': ('i8', '1', 'Reach ID prefix identifying the runoff region'),
+    'runoff_region_prefix_length': ('i8', '1', 'Number of reach ID prefix digits'),
+    'runoff_mean': ('f8', 'mm yr-1', 'Estimated regional runoff from the Mean solve'),
+    'runoff_q33': ('f8', 'mm yr-1', 'Estimated regional runoff from the q33 solve'),
+    'runoff_prior_mean': ('f8', 'mm yr-1', 'Regional runoff prior for the Mean solve'),
+    'runoff_prior_q33': ('f8', 'mm yr-1', 'Regional runoff prior for the q33 solve'),
+}
+
+
+def runoff_variable(group, name, dimensions=()):
+    """Create the same runoff schema in reach files and continental SWORD."""
+    if name not in group.variables:
+        dtype, units, description = RUNOFF_FIELDS[name]
+        variable = group.createVariable(name, dtype, dimensions,
+                                        fill_value=-999999999999)
+        variable.units = units
+        variable.long_name = description
+        variable.comment = ('Shared regional value repeated for member reaches; '
+                            'q33 refers to the discharge-statistic solve, not a runoff quantile.')
+    return group[name]
+
+
 # Flow-law parameters: a non-finite value blocks publication unless MOI masked
 # the export (flp_exported == 0).  sbQ_rel and Save are only reported.
 _FLP = {group: set(v) - {'sbQ_rel', 'Save'}
@@ -115,6 +139,15 @@ def _read_reach(path, reach):
                             problems.append(f'{reach}: {group}/{name} is not '
                                             'finite and was not masked by MOI')
                     values[(group, name)] = value
+                present = set(RUNOFF_FIELDS).intersection(g.variables)
+                if present:
+                    for name in RUNOFF_FIELDS:
+                        if name not in g.variables:
+                            problems.append(f'{reach}: {group}/{name} missing')
+                        else:
+                            values[(group, name)] = _scalar(g[name])
+                else:
+                    warnings.append(f'{reach}: {group} has no runoff estimates (legacy file)')
     except OSError as exc:
         problems.append(f'{reach}: cannot read {path}: {exc}')
     return values, config, problems, warnings
@@ -158,7 +191,7 @@ def plan(source_sword, basin_json, integrator_dirs):
                 continue
             for (group, name), value in values.items():
                 model, variables = PARAMETERS[group]
-                writes.append((branch, model, variables[name], index[int(reach)], value))
+                writes.append((branch, model, variables.get(name, name), index[int(reach)], value))
     # A branch that was requested but has no usable integrator file would be
     # published without a preprocessing record, which offline cannot read.
     report['problems'] += [
@@ -178,7 +211,12 @@ def _write_and_verify(path, writes, branch_configs):
             for name, value in config.items():
                 models[branch].setncattr(name, value)
         for branch, model, variable, i, value in writes:
-            models[branch][model][variable][i] = value
+            group = models[branch][model]
+            if variable in RUNOFF_FIELDS:
+                target = runoff_variable(group, variable, sword['reaches']['reach_id'].dimensions)
+                target[i] = value if np.isfinite(value) else target._FillValue
+            else:
+                group[variable][i] = value
     with Dataset(path) as sword:
         models = sword['reaches']['discharge_models']
         for branch, config in branch_configs.items():

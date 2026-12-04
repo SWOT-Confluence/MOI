@@ -1380,6 +1380,9 @@ class Integrate:
                 residuals[alg][Qintegrator < 0.] = np.inf
             self._print_reach_results(alg, FlowLevel, Qbar, Qintegrator, residuals[alg], stdQc_rel, datasource, result if Success else None)
 
+            # Keep regional estimates (not Q/facc reconstructed after the solve).
+            self._store_runoff_estimates(alg, FlowLevel, problem, x_hat_saved, Success)
+
             # Save data into dictionaries expected by Output.py.
             for i, reach in enumerate(self.basin_dict['reach_ids_all']):
                 if reach in self.alg_dict[alg]:
@@ -1390,6 +1393,28 @@ class Integrate:
                         self.alg_dict[alg][reach]['integrator']['q33'] = float(Qintegrator[i]) if Success else np.nan
 
         return residuals
+
+    def _store_runoff_estimates(self, alg, flow_level, problem, solution, success):
+        """Map each regional runoff estimate onto its member reaches for export."""
+        k = problem['K_regions']
+        if k == 0:
+            return
+        n = problem['n_reaches']
+        estimates = np.full(k, np.nan)
+        if success and solution is not None:
+            estimates[:] = np.asarray(solution).ravel()[n:n + k]
+        suffix = flow_level.lower()
+        for i, reach in enumerate(self.basin_dict['reach_ids_all']):
+            if reach not in self.alg_dict[alg]:
+                continue
+            region = int(problem['reach_regions'][i])
+            label = problem['region_labels'][region]
+            integ = self.alg_dict[alg][reach].setdefault('integrator', {})
+            integ['runoff_region_id'] = int(label)
+            integ['runoff_region_prefix_length'] = int(
+                self.params_dict.get('Runoff_Region_Prefix_Length', 6))
+            integ['runoff_' + suffix] = float(estimates[region])
+            integ['runoff_prior_' + suffix] = float(problem['R_prior'][region])
 
     def bam_objfun(self,params,obs,qbar_target,q33_target): 
         qbam=self.bam_flowlaw(params,obs)

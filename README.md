@@ -232,3 +232,24 @@ Command line arguments:
 Example usage: ``./deploy.sh "account-id.dkr.ecr.region.amazonaws.com" "container-image-name" "prefix-for-environment" "s3-state-bucket-name" "confluence-named-profile"`
 
 Note: Run the script from the deploy directory.
+
+### Regional runoff output
+
+Each algorithm group in `<reach>_integrator.nc` and
+`reaches/discharge_models/<branch>/<model>` in `*_moi.nc` now includes:
+
+- `runoff_region_id`: integer reach-ID prefix (default first six digits).
+- `runoff_region_prefix_length`: configured `Runoff_Region_Prefix_Length`.
+- `runoff_mean`, `runoff_q33`: regional estimates from the respective solves,
+  in mm/year. `q33` identifies the discharge-statistic solve, not a quantile
+  of a runoff time series.
+- `runoff_prior_mean`, `runoff_prior_q33`: corresponding regional priors,
+  in mm/year.
+
+The continental variables use the existing reach dimension: member reaches
+repeat their regional value, independently for each algorithm and branch.
+Failed solves write missing estimates, never substitute the prior. Both direct
+SWORD export and `--defer-sword-output` followed by `moi/sword_finalize.py`
+preserve these fields. The finalizer accepts legacy integrator files without
+runoff, reporting their absence as warnings; a partially present runoff schema
+blocks publication. Re-run MOI to obtain estimates for historical outputs.

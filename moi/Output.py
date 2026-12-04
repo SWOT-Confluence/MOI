@@ -12,6 +12,7 @@ import numpy as np
 import shutil
 
 from moi import flowlaw_preprocess
+from moi.sword_finalize import RUNOFF_FIELDS, PARAMETERS, runoff_variable
 
 
 def _finite_or_fill(values, fillvalue):
@@ -256,6 +257,19 @@ class Output:
                     f'{prefix}_correlation_effects',
                     ','.join(f'{float(value):.12g}' for value in effects),
                 )
+
+    def _write_runoff(self, out, reach):
+        for algorithm in self.alg_dict:
+            if algorithm not in out.groups:
+                continue
+            integ = self.alg_dict[algorithm].get(reach, {}).get('integrator', {})
+            for name in RUNOFF_FIELDS:
+                variable = runoff_variable(out[algorithm], name)
+                value = integ.get(name, np.nan)
+                if self.params_dict.get('write_fill_only', False) and name in (
+                        'runoff_mean', 'runoff_q33'):
+                    value = np.nan
+                variable[...] = value if np.isfinite(value) else variable._FillValue
 
     def _write_time_strings(self, out, reach):
         """Write root-level SWOT time strings aligned with the restored nt axis."""
@@ -605,6 +619,7 @@ class Output:
                 sic_sbQ_rel = sic.createVariable("sbQ_rel", "f8", fill_value=fillvalue)
                 sic_sbQ_rel[:] = _finite_or_fill(self.alg_dict['sic4dvar'][reach]['integrator']['sbQ_rel'], fillvalue)
                 
+                self._write_runoff(out, reach)
                 out.close()
                 continue
              
@@ -761,6 +776,7 @@ class Output:
              sic_sbQ[:] = _finite_or_fill(self.alg_dict['sic4dvar'][reach]['integrator']['sbQ_rel'], fillvalue)
              self._write_flp_diagnostics(sic, 'sic4dvar', reach, fillvalue)
 
+             self._write_runoff(out, reach)
              out.close()
 
     def write_sword_output(self, branch):
@@ -808,6 +824,22 @@ class Output:
             self._write_preprocess_config(
                 sword_dataset['reaches']['discharge_models'][branch])
             reaches = sword_dataset['reaches']['reach_id'][:]
+            # Include unobserved reaches: they also participate in regional solves.
+            for reach in self.basin_dict.get('reach_ids_all', self.basin_dict['reach_ids']):
+                indices = np.flatnonzero(reaches == np.int64(reach))
+                if indices.size != 1:
+                    raise RuntimeError(f'Expected one SWORD match for reach {reach}')
+                for algorithm, (model, _) in PARAMETERS.items():
+                    integ = self.alg_dict.get(algorithm, {}).get(reach, {}).get('integrator', {})
+                    group = sword_dataset['reaches']['discharge_models'][branch][model]
+                    for name in RUNOFF_FIELDS:
+                        variable = runoff_variable(group, name,
+                            sword_dataset['reaches']['reach_id'].dimensions)
+                        value = integ.get(name, np.nan)
+                        if self.params_dict.get('write_fill_only', False) and name in (
+                                'runoff_mean', 'runoff_q33'):
+                            value = np.nan
+                        variable[indices] = value if np.isfinite(value) else variable._FillValue
             for reach in self.basin_dict['reach_ids']:
                 reach_ind = np.where(reaches == np.int64(reach))
                 if reach_ind[0].size != 1:
